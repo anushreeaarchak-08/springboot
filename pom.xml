@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0">
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
@@ -10,10 +12,10 @@
     </parent>
 
     <groupId>com.example</groupId>
-    <artifactId>MarriageHallBookingManagement</artifactId>
+    <artifactId>hospital-management-system</artifactId>
     <version>1.0.0</version>
-    <name>MarriageHallBookingManagement</name>
-    <description>Marriage Hall Booking Management System (Spring Boot + H2 + Bootstrap 5)</description>
+    <name>HospitalManagementSystem</name>
+    <description>Hospital Management System - Spring Boot full-stack project</description>
 
     <properties>
         <java.version>21</java.version>

@@ -1,518 +1,577 @@
-/* Marriage Hall Booking System - front-end logic (vanilla JS + Fetch API).
-   All data comes from the Spring Boot REST API. Nothing is hardcoded. */
-(() => {
-    "use strict";
+const API = '/api/v1/patients';
+const OTHER_DISEASE = '__OTHER__';
 
-    const API = "/api/v1/hall-bookings";
+const DOCTORS = [
+    { name: 'Dr. Sharma', dept: 'General Medicine' },
+    { name: 'Dr. Mehta', dept: 'Neurology & Orthopedics' },
+    { name: 'Dr. Iyer', dept: 'Pediatrics' },
+    { name: 'Dr. Nair', dept: 'Cardiology' },
+    { name: 'Dr. Patel', dept: 'Pulmonology' },
+    { name: 'Dr. Rao', dept: 'Dermatology' },
+    { name: 'Dr. Verma', dept: 'ENT' },
+    { name: 'Dr. Deshmukh', dept: 'General Surgery' }
+];
 
-    const $ = (selector, root = document) => root.querySelector(selector);
-    const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const DISEASES = [
+    'Diabetes',
+    'Migraine',
+    'Hypertension',
+    'Viral Fever',
+    'Fracture - Arm',
+    'Asthma',
+    'Dengue',
+    'Typhoid',
+    'Malaria',
+    'Pneumonia',
+    'Common Cold',
+    'Gastritis',
+    'Arthritis',
+    'Anemia',
+    'Heart Disease',
+    'Kidney Stone',
+    'Skin Allergy',
+    'Thyroid Disorder',
+    'Appendicitis',
+    'COVID-19'
+];
 
-    const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 2 });
+let allPatients = [];
+let deleteTarget = null;
 
-    const VIEWS = {
-        dashboard:    { title: "Dashboard",           sub: "Booking totals and the next events on the calendar." },
-        bookings:     { title: "All Bookings",        sub: "Search by ID, edit details or cancel a booking." },
-        booking:      { title: "New Booking",         sub: "Enter the event details. The system blocks a hall that is already taken on that date." },
-        availability: { title: "Availability",        sub: "See whether a hall is free on a given date before you promise it." },
-        reports:      { title: "Reports",            sub: "Narrow the bookings by date range, capacity or status." }
+const $ = (id) => document.getElementById(id);
+
+function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (c) =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function todayISO() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/* ---------- Dropdown helpers ---------- */
+function populateDoctorSelect(selectEl, extraDoctors = [], placeholder = 'Select doctor...') {
+    const prev = selectEl.value;
+    const seen = new Set();
+    const opts = [`<option value="">${esc(placeholder)}</option>`];
+
+    DOCTORS.forEach((d) => {
+        seen.add(d.name.toLowerCase());
+        opts.push(`<option value="${esc(d.name)}">${esc(d.name)} (${esc(d.dept)})</option>`);
+    });
+
+    extraDoctors.forEach((name) => {
+        const clean = String(name || '').trim();
+        if (clean && !seen.has(clean.toLowerCase())) {
+            seen.add(clean.toLowerCase());
+            opts.push(`<option value="${esc(clean)}">${esc(clean)}</option>`);
+        }
+    });
+
+    selectEl.innerHTML = opts.join('');
+    if (prev && Array.from(selectEl.options).some((o) => o.value === prev)) {
+        selectEl.value = prev;
+    }
+}
+
+function populateDiseaseSelect(selectEl, extraDiseases = [], otherLabel = 'Other (Custom)') {
+    const prev = selectEl.value;
+    const seen = new Set();
+    const opts = ['<option value="">Select disease...</option>'];
+
+    DISEASES.forEach((disease) => {
+        seen.add(disease.toLowerCase());
+        opts.push(`<option value="${esc(disease)}">${esc(disease)}</option>`);
+    });
+
+    extraDiseases.forEach((disease) => {
+        const clean = String(disease || '').trim();
+        if (clean && !seen.has(clean.toLowerCase())) {
+            seen.add(clean.toLowerCase());
+            opts.push(`<option value="${esc(clean)}">${esc(clean)}</option>`);
+        }
+    });
+
+    opts.push(`<option value="${OTHER_DISEASE}">${esc(otherLabel)}</option>`);
+    selectEl.innerHTML = opts.join('');
+    if (prev && Array.from(selectEl.options).some((o) => o.value === prev)) {
+        selectEl.value = prev;
+    }
+}
+
+function toggleOtherDisease(selectId, wrapId, inputId, focusInput = false) {
+    const isOther = $(selectId).value === OTHER_DISEASE;
+    $(wrapId).classList.toggle('d-none', !isOther);
+    if (isOther) {
+        if (focusInput) $(inputId).focus();
+    } else {
+        $(inputId).value = '';
+    }
+}
+
+function setDiseaseControl(selectId, wrapId, inputId, value) {
+    const clean = String(value || '').trim();
+    if (!clean) {
+        $(selectId).value = '';
+        toggleOtherDisease(selectId, wrapId, inputId, false);
+        return;
+    }
+    const matched = DISEASES.find((d) => d.toLowerCase() === clean.toLowerCase());
+    if (matched) {
+        $(selectId).value = matched;
+        toggleOtherDisease(selectId, wrapId, inputId, false);
+    } else {
+        $(selectId).value = OTHER_DISEASE;
+        $(wrapId).classList.remove('d-none');
+        $(inputId).value = clean;
+    }
+}
+
+function readDiseaseControl(selectId, inputId) {
+    const selected = $(selectId).value;
+    if (selected === OTHER_DISEASE) {
+        return { value: $(inputId).value.trim(), isOther: true };
+    }
+    return { value: selected.trim(), isOther: false };
+}
+
+function syncReportDropdowns() {
+    const dbDoctors = allPatients.map((p) => p.assignedDoctor);
+    const dbDiseases = allPatients.map((p) => p.ailment);
+    populateDoctorSelect($('repDoctor'), dbDoctors, 'Select doctor...');
+    populateDiseaseSelect($('repAilment'), dbDiseases, 'Other (custom search)');
+    toggleOtherDisease('repAilment', 'repAilmentOtherWrap', 'repAilmentOther', false);
+}
+
+/* ---------- Toast messages ---------- */
+function toast(message, type = 'success') {
+    const el = document.createElement('div');
+    el.className = `toast align-items-center text-bg-${type} border-0`;
+    el.setAttribute('role', 'alert');
+    el.innerHTML = `<div class="d-flex"><div class="toast-body">${esc(message)}</div>
+        <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button></div>`;
+    $('toastContainer').appendChild(el);
+    const t = new bootstrap.Toast(el, { delay: 4500 });
+    el.addEventListener('hidden.bs.toast', () => el.remove());
+    t.show();
+}
+
+/* ---------- Fetch helper (handles 204 and JSON errors) ---------- */
+async function api(path = '', options = {}) {
+    const res = await fetch(API + path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...options
+    });
+    if (res.status === 204) return null;
+    const text = await res.text();
+    let data = null;
+    if (text) {
+        try { data = JSON.parse(text); } catch (e) { data = null; }
+    }
+    if (!res.ok) {
+        let msg = (data && data.message) || `Request failed (HTTP ${res.status})`;
+        if (data && data.details) msg += ': ' + Object.values(data.details).join(', ');
+        throw new Error(msg);
+    }
+    return data;
+}
+
+/* ---------- Navigation ---------- */
+const PAGE_INFO = {
+    dashboard: ['Dashboard', 'Overview of patient activity'],
+    add: ['Add Patient', 'Register a new patient admission'],
+    records: ['Patient Records', 'View, search, edit and delete patient records'],
+    reports: ['Reports', 'Filter patients by date, disease or doctor']
+};
+
+let currentSection = null;
+
+/** Shows one "page". The address bar hash (#records, #reports ...) is updated so the
+    browser Back/Forward buttons and bookmarks work. */
+function showSection(name, replace = false) {
+    if (!PAGE_INFO[name]) name = 'dashboard';
+    document.querySelectorAll('.app-section').forEach((s) => s.classList.add('d-none'));
+    $('section-' + name).classList.remove('d-none');
+    document.querySelectorAll('.side-nav .nav-link').forEach((l) =>
+        l.classList.toggle('active', l.dataset.section === name));
+    $('pageTitle').textContent = PAGE_INFO[name][0];
+    $('pageSub').textContent = PAGE_INFO[name][1];
+    currentSection = name;
+    if (location.hash !== '#' + name) {
+        const url = location.pathname + location.search + '#' + name;
+        if (replace) history.replaceState(null, '', url); else history.pushState(null, '', url);
+    }
+    const menu = bootstrap.Offcanvas.getInstance($('sidebarMenu'));
+    if (menu) menu.hide();
+    window.scrollTo(0, 0);
+}
+
+window.addEventListener('hashchange', () => {
+    const name = location.hash.slice(1);
+    if (PAGE_INFO[name] && name !== currentSection) showSection(name, true);
+});
+
+/* ---------- Rendering ---------- */
+function genderBadge(g) {
+    const cls = g === 'Male' ? 'chip-male' : g === 'Female' ? 'chip-female' : 'chip-other';
+    return `<span class="chip ${cls}">${esc(g)}</span>`;
+}
+
+function initials(name) {
+    const parts = String(name || '?').trim().split(/\s+/);
+    return ((parts[0][0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+}
+
+function rowHtml(p) {
+    const id = Number(p.patientId);
+    return `<tr>
+        <td class="id-tag">${esc(p.patientId)}</td>
+        <td><div class="name-cell"><span class="avatar">${esc(initials(p.patientName))}</span>${esc(p.patientName)}</div></td>
+        <td>${esc(p.age)}</td>
+        <td>${genderBadge(p.gender)}</td>
+        <td>${esc(p.admissionDate)}</td>
+        <td>${esc(p.ailment)}</td>
+        <td>${esc(p.assignedDoctor)}</td>
+        <td class="text-end text-nowrap row-actions">
+            <button class="btn btn-sm btn-outline-secondary" onclick="openEdit(${id})"><i class="bi bi-pencil"></i> Edit</button>
+            <button class="btn btn-sm btn-outline-danger" onclick="openDelete(${id})"><i class="bi bi-trash"></i> Delete</button>
+        </td></tr>`;
+}
+
+function renderPatients(tbodyId, list) {
+    const body = $(tbodyId);
+    if (!list || list.length === 0) {
+        body.innerHTML = '<tr><td colspan="8"><div class="empty-state"><i class="bi bi-inbox"></i>No records found</div></td></tr>';
+    } else {
+        body.innerHTML = list.map(rowHtml).join('');
+    }
+    if (tbodyId === 'patientsBody') $('recordCount').textContent = list ? list.length : 0;
+}
+
+function renderCounts(tbodyId, counts) {
+    const body = $(tbodyId);
+    if (!counts || counts.length === 0) {
+        body.innerHTML = '<tr><td colspan="2"><div class="empty-state"><i class="bi bi-inbox"></i>No data</div></td></tr>';
+        return;
+    }
+    const max = Math.max(...counts.map((c) => Number(c.patientCount)));
+    body.innerHTML = counts.map((c) => {
+        const pct = max ? Math.round((Number(c.patientCount) / max) * 100) : 0;
+        return `<tr><td>${esc(c.doctor)}</td><td><div class="bar-wrap">
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+            <span class="bar-num">${esc(c.patientCount)}</span></div></td></tr>`;
+    }).join('');
+}
+
+/* Client-side quick filter for the records table */
+function applyTableFilter() {
+    const q = $('tableFilter').value.trim().toLowerCase();
+    const list = q
+        ? allPatients.filter((p) => [p.patientId, p.patientName, p.ailment, p.assignedDoctor]
+            .some((v) => String(v).toLowerCase().includes(q)))
+        : allPatients;
+    renderPatients('patientsBody', list);
+}
+
+/* ---------- Data loading ---------- */
+async function loadPatients() {
+    try {
+        allPatients = await api();
+        syncReportDropdowns();
+        applyTableFilter();
+        await updateDashboard();
+    } catch (e) {
+        toast('Could not load patients: ' + e.message, 'danger');
+    }
+}
+
+async function updateDashboard() {
+    const today = todayISO();
+    $('statTotal').textContent = allPatients.length;
+    $('statToday').textContent = allPatients.filter((p) => p.admissionDate === today).length;
+
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - 6);
+    const pad = (n) => String(n).padStart(2, '0');
+    const cutoffISO = `${cutoff.getFullYear()}-${pad(cutoff.getMonth() + 1)}-${pad(cutoff.getDate())}`;
+    $('statRecent').textContent = allPatients.filter((p) => p.admissionDate >= cutoffISO).length;
+
+    const recent = [...allPatients]
+        .sort((x, y) => y.admissionDate.localeCompare(x.admissionDate) || y.patientId - x.patientId)
+        .slice(0, 5);
+    $('recentBody').innerHTML = recent.length
+        ? recent.map((p) => `<tr><td class="id-tag">${esc(p.patientId)}</td><td>${esc(p.patientName)}</td>
+            <td>${esc(p.ailment)}</td><td>${esc(p.assignedDoctor)}</td><td>${esc(p.admissionDate)}</td></tr>`).join('')
+        : '<tr><td colspan="5"><div class="empty-state"><i class="bi bi-inbox"></i>No admissions yet</div></td></tr>';
+
+    try {
+        const counts = await api('/reports/doctor-count');
+        $('statDoctors').textContent = counts.length;
+        renderCounts('dashDoctorBody', counts);
+    } catch (e) {
+        toast('Could not load doctor statistics: ' + e.message, 'danger');
+    }
+}
+
+/* ---------- Validation ---------- */
+function validatePatient(p, isOtherDisease = false) {
+    const errors = [];
+    if (!p.patientName) errors.push('Patient name is required');
+    if (p.age === '' || isNaN(p.age) || p.age < 0 || p.age > 120) errors.push('Age must be between 0 and 120');
+    if (!p.gender) errors.push('Gender is required');
+    if (!p.admissionDate) errors.push('Admission date is required');
+    else if (p.admissionDate > todayISO()) errors.push('Admission date cannot be in the future');
+    if (!p.ailment) {
+        errors.push(isOtherDisease ? 'Please enter the custom disease name' : 'Please select a disease / ailment');
+    }
+    if (!p.assignedDoctor) errors.push('Please select an assigned doctor');
+    return errors;
+}
+
+function readForm(prefix) {
+    const ids = prefix === 'p'
+        ? { name: 'pName', age: 'pAge', gender: 'pGender', date: 'pDate', ailment: 'pAilment', ailmentOther: 'pAilmentOther', doctor: 'pDoctor' }
+        : { name: 'eName', age: 'eAge', gender: 'eGender', date: 'eDate', ailment: 'eAilment', ailmentOther: 'eAilmentOther', doctor: 'eDoctor' };
+    const disease = readDiseaseControl(ids.ailment, ids.ailmentOther);
+    return {
+        patient: {
+            patientName: $(ids.name).value.trim(),
+            age: $(ids.age).value === '' ? '' : Number($(ids.age).value),
+            gender: $(ids.gender).value,
+            admissionDate: $(ids.date).value,
+            ailment: disease.value,
+            assignedDoctor: $(ids.doctor).value.trim()
+        },
+        isOtherDisease: disease.isOther
     };
+}
 
-    /* ------------------------------------------------------------
-       Helpers
-       ------------------------------------------------------------ */
-    function escapeHtml(value) {
-        return String(value ?? "").replace(/[&<>"']/g, ch => ({
-            "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-        }[ch]));
+/* ---------- Add ---------- */
+$('addForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const { patient, isOtherDisease } = readForm('p');
+    const errors = validatePatient(patient, isOtherDisease);
+    if (errors.length) { toast(errors.join('. '), 'warning'); return; }
+    try {
+        const saved = await api('', { method: 'POST', body: JSON.stringify(patient) });
+        toast(`Patient "${saved.patientName}" added with Patient ID ${saved.patientId}`);
+        $('addForm').reset();
+        $('pDate').value = todayISO();
+        toggleOtherDisease('pAilment', 'pAilmentOtherWrap', 'pAilmentOther', false);
+        await loadPatients();
+    } catch (e) {
+        toast(e.message, 'danger');
     }
+});
 
-    function formatDate(iso) {
-        if (!iso) return "";
-        const [y, m, d] = iso.split("-").map(Number);
-        return new Date(y, m - 1, d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
-    }
+$('addForm').addEventListener('reset', () => {
+    setTimeout(() => {
+        $('pDate').value = todayISO();
+        toggleOtherDisease('pAilment', 'pAilmentOtherWrap', 'pAilmentOther', false);
+    }, 0);
+});
 
-    function todayPlusDays(days) {
-        const d = new Date();
-        d.setDate(d.getDate() + days);
-        const mm = String(d.getMonth() + 1).padStart(2, "0");
-        const dd = String(d.getDate()).padStart(2, "0");
-        return `${d.getFullYear()}-${mm}-${dd}`;
-    }
-
-    class ApiError extends Error {
-        constructor(status, body) {
-            super((body && body.message) || `Request failed (HTTP ${status}).`);
-            this.status = status;
-            this.fieldErrors = (body && body.errors) || {};
+/* ---------- Edit ---------- */
+const editModal = new bootstrap.Modal($('editModal'));
+async function openEdit(id) {
+    let p = allPatients.find((x) => Number(x.patientId) === Number(id));
+    if (!p) {
+        try {
+            p = await api('/' + id);
+        } catch (e) {
+            toast('Patient not found. Try refreshing.', 'warning');
+            return;
         }
     }
+    $('eId').value = p.patientId;
+    $('eIdDisplay').value = p.patientId;
+    $('editIdLabel').textContent = `(ID ${p.patientId})`;
+    $('eName').value = p.patientName;
+    $('eAge').value = p.age;
+    $('eGender').value = p.gender;
+    $('eDate').value = p.admissionDate;
+    populateDiseaseSelect($('eAilment'), [], 'Other (Custom)');
+    setDiseaseControl('eAilment', 'eAilmentOtherWrap', 'eAilmentOther', p.ailment);
+    populateDoctorSelect($('eDoctor'), [p.assignedDoctor], 'Select doctor...');
+    $('eDoctor').value = p.assignedDoctor;
+    editModal.show();
+}
 
-    /** Calls the backend. Returns parsed JSON, or null for HTTP 204 No Content. */
-    async function request(path = "", options = {}) {
-        const response = await fetch(API + path, {
-            headers: { "Accept": "application/json", "Content-Type": "application/json" },
-            ...options
-        });
+$('saveEditBtn').addEventListener('click', async () => {
+    const { patient, isOtherDisease } = readForm('e');
+    const errors = validatePatient(patient, isOtherDisease);
+    if (errors.length) { toast(errors.join('. '), 'warning'); return; }
+    try {
+        const id = Number($('eId').value);
+        await api('/' + id, { method: 'PUT', body: JSON.stringify(patient) });
+        editModal.hide();
+        toast(`Patient ID ${id} updated successfully`);
+        $('searchId').value = '';
+        await loadPatients();
+        refreshVisibleResults();
+    } catch (e) {
+        toast(e.message, 'danger');
+    }
+});
 
-        if (response.status === 204) {
-            return null;
-        }
+/* ---------- Delete (with server-side confirmation) ---------- */
+const deleteModal = new bootstrap.Modal($('deleteModal'));
+async function openDelete(id) {
+    const numericId = Number(id);
+    const p = allPatients.find((x) => Number(x.patientId) === numericId);
+    deleteTarget = numericId;
+    const promptEl = $('deleteServerPrompt');
+    promptEl.classList.add('d-none');
+    promptEl.textContent = '';
 
-        const text = await response.text();
-        let body = null;
+    try {
+        // Ask the server first without confirm=true; the server responds with 409 confirmationRequired
+        const res = await fetch(API + '/' + numericId, { method: 'DELETE' });
+        const text = await res.text();
+        let data = null;
         if (text) {
-            try { body = JSON.parse(text); } catch (e) { body = null; }
+            try { data = JSON.parse(text); } catch (e) { data = null; }
         }
-        if (!response.ok) {
-            throw new ApiError(response.status, body);
-        }
-        return body;
-    }
-
-    function errorText(err) {
-        if (err instanceof ApiError) return err.message;
-        return "Cannot reach the server. Check that the application is still running.";
-    }
-
-    function toast(message, type = "success") {
-        const stack = $("#toastStack");
-        const el = document.createElement("div");
-        el.className = `toast align-items-center text-bg-${type} border-0`;
-        el.setAttribute("role", type === "danger" ? "alert" : "status");
-        el.innerHTML = `<div class="d-flex"><div class="toast-body">${escapeHtml(message)}</div>` +
-            `<button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button></div>`;
-        stack.appendChild(el);
-        const instance = new bootstrap.Toast(el, { delay: type === "danger" ? 6000 : 3500 });
-        el.addEventListener("hidden.bs.toast", () => el.remove());
-        instance.show();
-    }
-
-    /** Bootstrap confirmation dialog. Resolves to true when the user confirms. */
-    function confirmDialog({ title, message, okText, okClass }) {
-        return new Promise(resolve => {
-            const el = $("#confirmModal");
-            const ok = $("#confirmOk");
-            $("#confirmTitle").textContent = title;
-            $("#confirmMessage").textContent = message;
-            ok.textContent = okText;
-            ok.className = `btn ${okClass}`;
-            const modal = bootstrap.Modal.getOrCreateInstance(el);
-            let confirmed = false;
-            const onOk = () => { confirmed = true; modal.hide(); };
-            const onHidden = () => {
-                ok.removeEventListener("click", onOk);
-                el.removeEventListener("hidden.bs.modal", onHidden);
-                resolve(confirmed);
-            };
-            ok.addEventListener("click", onOk);
-            el.addEventListener("hidden.bs.modal", onHidden);
-            modal.show();
-        });
-    }
-
-    function statusBadge(status) {
-        const s = String(status || "").toUpperCase();
-        const cls = s === "CONFIRMED" ? "bg-success"
-                  : s === "PENDING"   ? "bg-warning text-dark"
-                  : s === "CANCELLED" ? "bg-danger"
-                  : "bg-secondary";
-        return `<span class="badge ${cls}">${escapeHtml(s)}</span>`;
-    }
-
-    /* ------------------------------------------------------------
-       Table rendering (used by the dashboard, all bookings and the reports)
-       ------------------------------------------------------------ */
-    function renderTable(container, bookings, withActions, emptyMessage) {
-        if (!bookings || bookings.length === 0) {
-            container.innerHTML = `<div class="empty-state">${escapeHtml(emptyMessage || "No bookings found.")}</div>`;
+        if (res.status === 409 && data && data.confirmationRequired) {
+            $('deleteName').textContent = data.patientName || (p ? p.patientName : 'this patient');
+            $('deleteIdLabel').textContent = data.patientId ?? numericId;
+            promptEl.textContent = data.message || 'Server confirmation required before deleting this patient.';
+            promptEl.classList.remove('d-none');
+            deleteModal.show();
             return;
         }
-
-        const rows = bookings.map(b => {
-            const cancelled = String(b.bookingStatus).toUpperCase() === "CANCELLED";
-            const actions = withActions ? `
-                <td>
-                    <div class="row-actions">
-                        <button type="button" class="btn btn-sm btn-outline-primary" data-action="edit" data-id="${b.bookingId}">Edit</button>
-                        ${cancelled
-                            ? `<button type="button" class="btn btn-sm btn-outline-secondary" data-action="delete" data-id="${b.bookingId}">Delete</button>`
-                            : `<button type="button" class="btn btn-sm btn-outline-danger" data-action="cancel" data-id="${b.bookingId}">Cancel</button>`}
-                    </div>
-                </td>` : "";
-            return `
-                <tr>
-                    <td>${b.bookingId}</td>
-                    <td>${escapeHtml(b.customerName)}</td>
-                    <td>${escapeHtml(b.hallName)}</td>
-                    <td>${escapeHtml(formatDate(b.eventDate))}</td>
-                    <td class="num">${b.hallCapacity}</td>
-                    <td class="num">${escapeHtml(money.format(b.rentAmount))}</td>
-                    <td>${statusBadge(b.bookingStatus)}</td>
-                    ${actions}
-                </tr>`;
-        }).join("");
-
-        container.innerHTML = `
-            <div class="table-responsive">
-                <table class="table table-hover align-middle">
-                    <thead>
-                        <tr>
-                            <th>Booking ID</th><th>Customer name</th><th>Hall name</th><th>Event date</th>
-                            <th class="num">Hall capacity</th><th class="num">Rent amount</th><th>Booking status</th>
-                            ${withActions ? "<th>Actions</th>" : ""}
-                        </tr>
-                    </thead>
-                    <tbody>${rows}</tbody>
-                </table>
-            </div>`;
-    }
-
-    /* ------------------------------------------------------------
-       Navigation
-       ------------------------------------------------------------ */
-    let currentView = null;
-
-    /** Shows one "page". The address bar hash (#bookings, #reports ...) is updated so the
-        browser Back/Forward buttons and bookmarks work. */
-    function showView(name, replace = false) {
-        if (!VIEWS[name]) name = "dashboard";
-        Object.keys(VIEWS).forEach(key => {
-            $(`#view-${key}`).classList.toggle("d-none", key !== name);
-        });
-        $$(".rail-link").forEach(link => link.classList.toggle("active", link.dataset.view === name));
-        $("#viewTitle").textContent = name === "booking" && $("#bookingId").value ? "Edit Booking" : VIEWS[name].title;
-        $("#viewSubtitle").textContent = VIEWS[name].sub;
-        currentView = name;
-        if (location.hash !== `#${name}`) {
-            const url = `${location.pathname}${location.search}#${name}`;
-            if (replace) history.replaceState(null, "", url); else history.pushState(null, "", url);
+        if (!res.ok) {
+            throw new Error((data && data.message) || `Request failed (HTTP ${res.status})`);
         }
-        window.scrollTo(0, 0);
+    } catch (e) {
+        toast(e.message, 'danger');
     }
+}
 
-    window.addEventListener("hashchange", () => {
-        const name = location.hash.slice(1);
-        if (VIEWS[name] && name !== currentView) showView(name, true);
-    });
-
-    /* ------------------------------------------------------------
-       Overview: statistics + bookings table
-       ------------------------------------------------------------ */
-    async function loadSummary() {
-        try {
-            const s = await request("/reports/summary");
-            $("#statTotal").textContent = s.totalBookings;
-            $("#statConfirmed").textContent = s.confirmedBookings;
-            $("#statPending").textContent = s.pendingBookings;
-            $("#statCancelled").textContent = s.cancelledBookings;
-            $("#statRevenue").textContent = money.format(s.confirmedRevenue);
-        } catch (err) {
-            toast(errorText(err), "danger");
-        }
+$('confirmDeleteBtn').addEventListener('click', async () => {
+    try {
+        await api('/' + deleteTarget + '?confirm=true', { method: 'DELETE' }); // 204 No Content handled in api()
+        deleteModal.hide();
+        toast(`Patient ID ${deleteTarget} deleted successfully`);
+        $('searchId').value = '';
+        await loadPatients();
+        refreshVisibleResults();
+    } catch (e) {
+        deleteModal.hide();
+        toast(e.message, 'danger');
     }
+});
 
-    async function loadBookings() {
-        const container = $("#bookingsTable");
-        try {
-            const bookings = await request();
-            renderTable(container, bookings, true, "No bookings yet. Add the first one from New Booking.");
-            const upcoming = bookings.filter(b => String(b.bookingStatus).toUpperCase() !== "CANCELLED"
-                                                  && b.eventDate >= todayPlusDays(0)).slice(0, 5);
-            renderTable($("#upcomingTable"), upcoming, false, "No upcoming events.");
-        } catch (err) {
-            container.innerHTML = `<div class="alert alert-danger mb-0">${escapeHtml(errorText(err))}</div>`;
-        }
-    }
-
-    async function refreshAll() {
-        await Promise.all([loadBookings(), loadSummary()]);
-    }
-
-    $("#idSearchForm").addEventListener("submit", async event => {
-        event.preventDefault();
-        const id = $("#searchId").value.trim();
-        if (!id) return;
-        try {
-            const booking = await request(`/${encodeURIComponent(id)}`);
-            renderTable($("#bookingsTable"), [booking], true);
-        } catch (err) {
-            if (err instanceof ApiError && err.status === 404) {
-                $("#bookingsTable").innerHTML = `<div class="empty-state">No booking found with ID ${escapeHtml(id)}.</div>`;
-            } else {
-                toast(errorText(err), "danger");
-            }
+/* After edit/delete, remove stale rows from search/report tables */
+function refreshVisibleResults() {
+    ['reportBody'].forEach((id) => {
+        const body = $(id);
+        if (body.innerHTML.trim() !== '') {
+            body.innerHTML = '<tr><td colspan="8"><div class="empty-state">Data changed - please run the report again</div></td></tr>';
         }
     });
+}
 
-    $("#showAllBtn").addEventListener("click", () => {
-        $("#searchId").value = "";
-        loadBookings();
-    });
-
-    /* Edit / cancel / delete buttons (event delegation) */
-    $("#bookingsTable").addEventListener("click", async event => {
-        const btn = event.target.closest("button[data-action]");
-        if (!btn) return;
-        const id = btn.dataset.id;
-
-        if (btn.dataset.action === "edit") {
-            await startEdit(id);
-        } else if (btn.dataset.action === "cancel") {
-            if (!(await confirmDialog({
-                title: "Cancel booking?",
-                message: `Booking ${id} will be marked CANCELLED and the date becomes free for others.`,
-                okText: "Cancel booking",
-                okClass: "btn-danger"
-            }))) return;
-            try {
-                await request(`/${id}`, { method: "DELETE" });
-                toast(`Booking ${id} cancelled.`);
-                await refreshAll();
-            } catch (err) {
-                toast(errorText(err), "danger");
-            }
-        } else if (btn.dataset.action === "delete") {
-            if (!(await confirmDialog({
-                title: "Delete booking?",
-                message: `Booking ${id} will be removed permanently. This cannot be undone.`,
-                okText: "Delete permanently",
-                okClass: "btn-danger"
-            }))) return;
-            try {
-                await request(`/${id}?permanent=true`, { method: "DELETE" });
-                toast(`Booking ${id} deleted.`);
-                await refreshAll();
-            } catch (err) {
-                toast(errorText(err), "danger");
-            }
-        }
-    });
-
-    /* ------------------------------------------------------------
-       Booking form (create + edit)
-       ------------------------------------------------------------ */
-    const form = $("#bookingForm");
-    const FIELDS = ["customerName", "hallName", "eventDate", "hallCapacity", "rentAmount", "bookingStatus"];
-
-    function clearFormErrors() {
-        $("#formAlert").classList.add("d-none");
-        FIELDS.forEach(name => {
-            const input = $(`#${name}`);
-            input.classList.remove("is-invalid");
-            const fb = $(`[data-error-for="${name}"]`);
-            if (fb.dataset.default) fb.textContent = fb.dataset.default;
-        });
+/* ---------- Search by ID ---------- */
+$('idSearchForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const raw = $('searchId').value.trim().replace(/^#/, '');
+    if (!/^\d+$/.test(raw) || Number(raw) < 1) {
+        toast('Enter a valid positive Patient ID', 'warning');
+        return;
     }
-
-    function resetForm() {
-        form.reset();
-        $("#bookingId").value = "";
-        $("#bookingStatus").value = "PENDING";
-        $("#formTitle").textContent = "New Booking";
-        $("#editFlag").classList.add("d-none");
-        $("#saveBtn").textContent = "Submit Booking";
-        $("#navBooking .nav-text").textContent = "New Booking";
-        clearFormErrors();
+    const id = Number(raw);
+    try {
+        const p = await api('/' + id);
+        renderPatients('patientsBody', [p]);
+    } catch (e) {
+        renderPatients('patientsBody', []);
+        toast(e.message, 'danger');
     }
+});
 
-    function showFieldError(name, message) {
-        const input = $(`#${name}`);
-        const fb = $(`[data-error-for="${name}"]`);
-        if (!input || !fb) return;
-        if (!fb.dataset.default) fb.dataset.default = fb.textContent;
-        fb.textContent = message;
-        input.classList.add("is-invalid");
+/* ---------- Reports ---------- */
+function showReport(title, patients) {
+    $('reportTitle').textContent = `${title} (${patients.length} result${patients.length === 1 ? '' : 's'})`;
+    $('reportCountTable').classList.add('d-none');
+    $('reportPatientsTable').classList.remove('d-none');
+    renderPatients('reportBody', patients);
+}
+
+$('dateForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const start = $('repStart').value, end = $('repEnd').value;
+    if (!start || !end) { toast('Select both From and To dates', 'warning'); return; }
+    if (start > end) { toast('From date must not be after To date', 'warning'); return; }
+    try {
+        const list = await api(`/reports/admissions?${new URLSearchParams({ start, end })}`);
+        showReport(`Admissions from ${start} to ${end}`, list);
+    } catch (e) { toast(e.message, 'danger'); }
+});
+
+$('ailmentForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const { value: q, isOther } = readDiseaseControl('repAilment', 'repAilmentOther');
+    if (!q) {
+        toast(isOther ? 'Enter a custom disease keyword to search' : 'Select a disease to search', 'warning');
+        return;
     }
+    try {
+        const list = await api(`/reports/ailment?${new URLSearchParams({ ailment: q })}`);
+        showReport(`Disease matching "${q}"`, list);
+    } catch (e) { toast(e.message, 'danger'); }
+});
 
-    function showFormError(message, fieldErrors) {
-        const alert = $("#formAlert");
-        alert.textContent = message;
-        alert.classList.remove("d-none");
-        Object.entries(fieldErrors || {}).forEach(([field, msg]) => showFieldError(field, msg));
-    }
+$('doctorForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const q = $('repDoctor').value.trim();
+    if (!q) { toast('Select a doctor name', 'warning'); return; }
+    try {
+        const list = await api(`/reports/doctor?${new URLSearchParams({ doctor: q })}`);
+        showReport(`Patients of ${q}`, list);
+    } catch (e) { toast(e.message, 'danger'); }
+});
 
-    async function startEdit(id) {
-        try {
-            const b = await request(`/${id}`);
-            resetForm();
-            $("#bookingId").value = b.bookingId;
-            $("#customerName").value = b.customerName;
-            $("#hallName").value = b.hallName;
-            $("#eventDate").value = b.eventDate;
-            $("#hallCapacity").value = b.hallCapacity;
-            $("#rentAmount").value = b.rentAmount;
-            $("#bookingStatus").value = String(b.bookingStatus).toUpperCase();
-            $("#formTitle").textContent = "Edit Booking";
-            $("#editFlagId").textContent = `#${b.bookingId}`;
-            $("#editFlag").classList.remove("d-none");
-            $("#saveBtn").textContent = "Update booking";
-            $("#navBooking .nav-text").textContent = "Edit Booking";
-            showView("booking");
-            $("#customerName").focus();
-        } catch (err) {
-            toast(errorText(err), "danger");
-        }
-    }
+$('doctorCountBtn').addEventListener('click', async () => {
+    try {
+        const counts = await api('/reports/doctor-count');
+        $('reportTitle').textContent = 'Doctor-wise Patient Count';
+        $('reportPatientsTable').classList.add('d-none');
+        $('reportCountTable').classList.remove('d-none');
+        renderCounts('reportCountBody', counts);
+    } catch (e) { toast(e.message, 'danger'); }
+});
 
-    function clientValidate() {
-        let ok = true;
-        const val = name => $(`#${name}`).value.trim();
+/* ---------- Dropdown events ---------- */
+$('pAilment').addEventListener('change', () =>
+    toggleOtherDisease('pAilment', 'pAilmentOtherWrap', 'pAilmentOther', true));
+$('eAilment').addEventListener('change', () =>
+    toggleOtherDisease('eAilment', 'eAilmentOtherWrap', 'eAilmentOther', true));
+$('repAilment').addEventListener('change', () =>
+    toggleOtherDisease('repAilment', 'repAilmentOtherWrap', 'repAilmentOther', true));
 
-        if (!val("customerName")) { showFieldError("customerName", "Customer name cannot be empty."); ok = false; }
-        if (!val("hallName")) { showFieldError("hallName", "Hall name cannot be empty."); ok = false; }
-        if (!val("eventDate")) {
-            showFieldError("eventDate", "Event date is required."); ok = false;
-        } else if (val("eventDate") < todayPlusDays(1)) {
-            showFieldError("eventDate", "Event date must be in the future."); ok = false;
-        }
-        if (!val("hallCapacity") || Number(val("hallCapacity")) <= 50) {
-            showFieldError("hallCapacity", "Hall capacity must be greater than 50."); ok = false;
-        }
-        if (!val("rentAmount") || Number(val("rentAmount")) <= 0) {
-            showFieldError("rentAmount", "Rent amount must be greater than zero."); ok = false;
-        }
-        return ok;
-    }
+/* ---------- Init ---------- */
+populateDoctorSelect($('pDoctor'));
+populateDoctorSelect($('eDoctor'));
+populateDoctorSelect($('repDoctor'));
+populateDiseaseSelect($('pAilment'), [], 'Other (Custom)');
+populateDiseaseSelect($('eAilment'), [], 'Other (Custom)');
+populateDiseaseSelect($('repAilment'), [], 'Other (custom search)');
 
-    form.addEventListener("submit", async event => {
-        event.preventDefault();
-        clearFormErrors();
-        if (!clientValidate()) {
-            showFormError("Please correct the highlighted fields.");
-            return;
-        }
-
-        const id = $("#bookingId").value;
-        const payload = {
-            customerName: $("#customerName").value.trim(),
-            hallName: $("#hallName").value.trim(),
-            eventDate: $("#eventDate").value,
-            hallCapacity: parseInt($("#hallCapacity").value, 10),
-            rentAmount: Number($("#rentAmount").value),
-            bookingStatus: $("#bookingStatus").value
-        };
-
-        const saveBtn = $("#saveBtn");
-        saveBtn.disabled = true;
-        try {
-            if (id) {
-                await request(`/${id}`, { method: "PUT", body: JSON.stringify(payload) });
-                toast(`Booking ${id} updated.`);
-            } else {
-                const created = await request("", { method: "POST", body: JSON.stringify(payload) });
-                toast(`Booking ${created.bookingId} saved.`);
-            }
-            resetForm();
-            await refreshAll();
-            showView("bookings");
-        } catch (err) {
-            showFormError(errorText(err), err.fieldErrors);
-        } finally {
-            saveBtn.disabled = false;
-        }
-    });
-
-    $("#resetBtn").addEventListener("click", resetForm);
-
-    /* ------------------------------------------------------------
-       Availability checker
-       ------------------------------------------------------------ */
-    $("#availabilityForm").addEventListener("submit", async event => {
-        event.preventDefault();
-        const hall = $("#availHall").value.trim();
-        const date = $("#availDate").value;
-        const out = $("#availabilityResult");
-
-        if (!hall || !date) {
-            out.innerHTML = `<div class="alert alert-warning mb-0">Enter a hall name and pick an event date.</div>`;
-            return;
-        }
-
-        try {
-            const params = new URLSearchParams({ hallName: hall, eventDate: date });
-            const result = await request(`/availability?${params.toString()}`);
-            const available = result.available === true;
-            out.innerHTML = `
-                <div class="avail-result ${available ? "ok" : "booked"}">
-                    <h3>${available ? "Available" : "Already booked"}</h3>
-                    <p class="mb-0">${escapeHtml(result.hallName)} on ${escapeHtml(formatDate(result.eventDate))}: ${escapeHtml(result.message)}</p>
-                </div>`;
-        } catch (err) {
-            out.innerHTML = `<div class="alert alert-danger mb-0">${escapeHtml(errorText(err))}</div>`;
-        }
-    });
-
-    /* ------------------------------------------------------------
-       Reports and filters
-       ------------------------------------------------------------ */
-    async function runReport(path, title, emptyMessage) {
-        const panel = $("#reportPanel");
-        const table = $("#reportTable");
-        try {
-            const results = await request(path);
-            $("#reportTitle").textContent = `${title} (${results.length} found)`;
-            renderTable(table, results, false, emptyMessage);
-            panel.classList.remove("d-none");
-        } catch (err) {
-            toast(errorText(err), "danger");
-        }
-    }
-
-    $("#dateReportForm").addEventListener("submit", event => {
-        event.preventDefault();
-        const start = $("#dateFrom").value;
-        const end = $("#dateTo").value;
-        if (!start || !end) { toast("Pick both a From and a To date.", "warning"); return; }
-        if (end < start) { toast("The To date cannot be before the From date.", "warning"); return; }
-        const params = new URLSearchParams({ start, end });
-        runReport(`/reports/dates?${params}`,
-                  `Events from ${formatDate(start)} to ${formatDate(end)}`,
-                  "No bookings fall in that date range.");
-    });
-
-    $("#capacityReportForm").addEventListener("submit", event => {
-        event.preventDefault();
-        const min = $("#minCapacity").value;
-        if (min === "" || Number(min) < 0) { toast("Enter a minimum capacity of zero or more.", "warning"); return; }
-        runReport(`/reports/capacity?${new URLSearchParams({ minCapacity: min })}`,
-                  `Halls seating at least ${min} guests`,
-                  "No bookings match that capacity.");
-    });
-
-    $("#statusReportForm").addEventListener("submit", event => {
-        event.preventDefault();
-        const status = $("#statusFilter").value;
-        runReport(`/reports/status?${new URLSearchParams({ status })}`,
-                  `${status} bookings`,
-                  `No ${status} bookings found.`);
-    });
-
-    $("#clearReportBtn").addEventListener("click", () => {
-        $("#reportPanel").classList.add("d-none");
-        $("#reportTable").innerHTML = "";
-    });
-
-    /* ------------------------------------------------------------
-       Start-up
-       ------------------------------------------------------------ */
-    /* Every element with data-view (sidebar links, quick-action cards, "view all") opens that page */
-    $$("[data-view]").forEach(el => el.addEventListener("click", event => {
-        event.preventDefault();
-        const name = el.dataset.view;
-        showView(name);
-        if (name === "booking" && !$("#bookingId").value) {
-            $("#customerName").focus();
-        }
+/* Every element with data-section (sidebar links, quick-action cards, "view all") opens that page */
+document.querySelectorAll('[data-section]').forEach((el) =>
+    el.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        showSection(el.dataset.section);
+        if (el.dataset.focus) $(el.dataset.focus).focus();
     }));
-
-    $("#todayChip").textContent = new Date().toLocaleDateString("en-IN", {
-        weekday: "short", day: "2-digit", month: "short", year: "numeric"
-    });
-
-    $("#eventDate").min = todayPlusDays(1);
-    $("#availDate").min = "";   // availability can be checked for any date
-    showView(VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : "dashboard", true);
-    refreshAll();
-})();
+$('refreshBtn').addEventListener('click', () => { $('searchId').value = ''; $('tableFilter').value = ''; loadPatients(); });
+$('tableFilter').addEventListener('input', applyTableFilter);
+$('todayLabel').textContent = new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+$('pDate').value = todayISO();
+$('pDate').max = todayISO();
+$('eDate').max = todayISO();
+showSection(PAGE_INFO[location.hash.slice(1)] ? location.hash.slice(1) : 'dashboard', true);
+loadPatients();
