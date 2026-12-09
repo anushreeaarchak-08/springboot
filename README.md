@@ -1,3 +1,4 @@
+<img width="1900" height="967" alt="Screenshot 2026-12-03 193740" src="https://github.com/user-attachments/assets/621264c2-958e-47af-b791-c5a5f999ac85" />
 # Hospital Management System (Spring Boot + H2)
 
   ## Hospital Management System
@@ -155,7 +156,14 @@ curl http://localhost:8082/api/v1/patients/reports/doctor-count
 
  
 
+ <img width="1900" height="967" alt="Screenshot 2026-12-03 193740" src="https://github.com/user-attachments/assets/6a44a916-d7d0-4105-afc2-1ad6816bf545" />
+
+
+
+
  
+
+<img width="1906" height="968" alt="Screenshot 2026-12-03 193755" src="https://github.com/user-attachments/assets/74230d6c-232e-45c8-a205-45fedf0af332" />
 
 
 
