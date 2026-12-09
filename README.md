@@ -151,58 +151,11 @@ curl -i -X DELETE "http://localhost:8082/api/v1/patients/1?confirm=true"
 curl http://localhost:8082/api/v1/patients/reports/doctor-count
 ```
 
-## Using MySQL instead of H2 (as in the project specification)
-H2 is the default so the project runs with nothing installed. The specification names MySQL, so a MySQL profile is
-included. It uses the same code and the same `Patients` table.
-1. Install MySQL 8 and make sure it is running.
-2. Optional: run `database/hospital_management.sql` (otherwise Hibernate creates the database and table).
-3. Set your password: environment variable `DB_PASSWORD` (user `DB_USERNAME`, default `root`), or edit
-   `src/main/resources/application-mysql.properties`.
-4. Start with the profile: Eclipse > Run Configurations > Arguments > VM arguments: `-Dspring.profiles.active=mysql`,
-   or `mvn spring-boot:run -Dspring-boot.run.profiles=mysql`.
 
-## Specification checklist (Hospital Management System, project 5)
-| Specification item | Where it is done |
-|---|---|
-| Table `Patients` with the 7 listed columns | `entity/Patient.java`, `database/hospital_management.sql` |
-| `PatientRepository extends JpaRepository<Patient, Integer>` with the 3 query methods | `repository/PatientRepository.java` |
-| Age 0-120, non-empty ailment and doctor | DTO annotations, service `validate()`, and the browser forms |
-| Patient count grouped by doctor | `countPatientsGroupedByDoctor()` and `/reports/doctor-count` |
-| `PatientService` / `PatientController` | `service/`, `controller/` |
-| CRUD at `/api/v1/patients`, reports `admissions`, `ailment`, `doctor` | see the REST API table |
-| Status codes 200, 201, 204, 400, 404 | controller and `GlobalExceptionHandler` |
-| UI: form, table, Edit/Delete, delete confirmation modal, report triggers using `URLSearchParams`, alerts, 204 handled | `static/index.html`, `css/style.css`, `js/app.js` |
-| Screenshots | add yours to `screenshots/` |
 
-## Important: choose the right JDK in Eclipse
-Project → Properties → Java Build Path → Libraries should show **JavaSE-21** (or newer).
-For *Run As → Maven build*, open the *JRE* tab of the run configuration and pick a JDK (21 or newer), not an old JRE.
-Window → Preferences → Java → Installed JREs shows what is available.
+ 
 
-## Verify in the Browser
-Start the app, then open these URLs (plain browser GET requests):
-
-| What | URL |
-|---|---|
-| App + database status | http://localhost:8082/api/v1/health |
-| Add 3 sample patients (only if table is empty) | http://localhost:8082/api/v1/health/seed |
-| All patients | http://localhost:8082/api/v1/patients |
-| One patient | http://localhost:8082/api/v1/patients/1 |
-| Admission report | http://localhost:8082/api/v1/patients/reports/admissions?start=2020-01-01&end=2030-12-31 |
-| Ailment report | http://localhost:8082/api/v1/patients/reports/ailment?ailment=fever |
-| Doctor report | http://localhost:8082/api/v1/patients/reports/doctor?doctor=Dr.%20Sharma |
-| Doctor-wise count | http://localhost:8082/api/v1/patients/reports/doctor-count |
-| Dashboard | http://localhost:8082/ |
-| H2 Console | http://localhost:8082/h2-console |
-
-`/api/v1/health` shows `"status": "UP"` and `"connected": true` when the application and H2 database work.
-POST/PUT/DELETE cannot be typed into a browser address bar; use the dashboard, curl or Postman for those.
-
-## Troubleshooting
-- *Port 8082 already in use* → stop the other program or change `server.port`.
-- *Unsupported class version* → you are not using JDK 21.
-- *Database locked / Hibernate fails at startup* → another copy of the app is still running. Stop it (red Terminate button in the Console) and run again.
-- Page unstyled → Bootstrap loads from a CDN; check your internet connection.
+ 
 
 
 
